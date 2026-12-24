@@ -26,7 +26,8 @@ spring:
       port: ${REDIS_PORT:6379}
       username: ${REDIS_USERNAME:default}
       password: ${REDIS_PASSWORD:}
-      timeout: 5s
+      timeout: 15s
+      connect-timeout: 15s
       ssl:
         enabled: ${REDIS_SSL_ENABLED:false}
 

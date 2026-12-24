@@ -2,9 +2,10 @@ package com.tomato.live.tracking;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.live.config.AppProperties;
-import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.connection.Message;
 import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -49,17 +50,22 @@ public class TrackingHub implements MessageListener {
         this.objectMapper = objectMapper;
     }
 
-    @PostConstruct
-    void initPubSub() {
+    @EventListener(ApplicationReadyEvent.class)
+    void initPubSubAsync() {
         if (!props.pubsubEnabled()) {
             return;
         }
-        try {
-            listenerContainer.addMessageListener(this, new PatternTopic(CHANNEL_PREFIX + "*"));
-            log.info("TrackingHub subscribed to Redis Pub/Sub pattern {}*", CHANNEL_PREFIX);
-        } catch (Exception ex) {
-            log.warn("Redis Pub/Sub unavailable; using local SSE fanout only: {}", ex.getMessage());
-        }
+        Thread t = new Thread(() -> {
+            try {
+                listenerContainer.addMessageListener(this, new PatternTopic(CHANNEL_PREFIX + "*"));
+                listenerContainer.start();
+                log.info("TrackingHub subscribed to Redis Pub/Sub pattern {}*", CHANNEL_PREFIX);
+            } catch (Exception ex) {
+                log.warn("Redis Pub/Sub unavailable; continuing with local SSE fanout only: {}", ex.getMessage());
+            }
+        }, "redis-pubsub-init");
+        t.setDaemon(true);
+        t.start();
     }
 
     public SseEmitter register(UUID orderId, Map<String, Object> initialSnapshot) {
