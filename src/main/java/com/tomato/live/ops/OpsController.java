@@ -75,7 +75,11 @@ public class OpsController {
             String pong = redis.getConnectionFactory().getConnection().ping();
             redisOk = "PONG".equalsIgnoreCase(pong);
         } catch (Exception ex) {
-            out.put("redis_error", ex.getMessage());
+            Throwable root = ex;
+            while (root.getCause() != null && root.getCause() != root) {
+                root = root.getCause();
+            }
+            out.put("redis_error", root.getClass().getSimpleName() + ": " + root.getMessage());
         }
         out.put("postgres", pgOk ? "ok" : "down");
         out.put("redis", redisOk ? "ok" : "down");
