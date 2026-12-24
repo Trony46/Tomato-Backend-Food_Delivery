@@ -1,10 +1,14 @@
 # Multi-stage build for Render / Docker deployment (zero local Maven install needed)
 FROM maven:3.9.9-eclipse-temurin-21 AS build
 WORKDIR /app
+COPY docker/maven-settings.xml /app/maven-settings.xml
 COPY pom.xml .
-RUN mvn -B -q dependency:go-offline
 COPY src ./src
-RUN mvn -B -q package -DskipTests
+# Build directly via Google Maven Central mirror with gentle concurrency to avoid HTTP 429 on shared build IPs
+RUN mvn -B -s /app/maven-settings.xml \
+    -Dmaven.artifact.threads=2 \
+    -Dmaven.wagon.http.retryHandler.count=5 \
+    package -DskipTests
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
