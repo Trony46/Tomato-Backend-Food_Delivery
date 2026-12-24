@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: tomato-live-backend
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: PAYMENT_WEBHOOK_SECRET
+        value: whsec_aiopen_r2_test
+      - key: REDIS_SSL_ENABLED
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        value: 6379
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false

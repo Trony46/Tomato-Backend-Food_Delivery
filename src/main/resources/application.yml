@@ -1,0 +1,68 @@
+server:
+  port: ${PORT:8080}
+  compression:
+    enabled: false # Keep SSE flushing instant without proxy/gzip buffering
+
+spring:
+  application:
+    name: tomato-live
+
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tomato_live}
+    username: ${DATABASE_USERNAME:}
+    password: ${DATABASE_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:12}
+      minimum-idle: ${DB_POOL_MIN:1}
+      idle-timeout: 120000
+      connection-timeout: 15000
+      max-lifetime: 600000
+      keepalive-time: 0 # Let Neon scale to zero when idle
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      username: ${REDIS_USERNAME:default}
+      password: ${REDIS_PASSWORD:}
+      timeout: 5s
+      ssl:
+        enabled: ${REDIS_SSL_ENABLED:false}
+
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+
+springdoc:
+  swagger-ui:
+    path: /docs
+    operations-sorter: method
+    tags-sorter: alpha
+    try-it-out-enabled: true
+  api-docs:
+    path: /v3/api-docs
+
+tomato:
+  jwt-secret: ${JWT_SECRET:tomato-live-local-dev-secret-change-in-production-32chars!}
+  jwt-expiry-hours: ${JWT_EXPIRY_HOURS:24}
+  eval-hooks-enabled: ${ENABLE_EVAL_HOOKS:false}
+  payment-webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+  webhook-tolerance-seconds: ${WEBHOOK_TOLERANCE_SECONDS:300}
+  offer-timeout-seconds: ${OFFER_TIMEOUT_SECONDS:30}
+  rider-offline-seconds: ${RIDER_OFFLINE_SECONDS:60}
+  dispatch-max-radius-m: ${DISPATCH_MAX_RADIUS_M:15000}
+  gemini-api-key: ${GEMINI_API_KEY:}
+  gemini-model: ${GEMINI_MODEL:gemini-2.5-flash}
+  gemini-fallback-model: ${GEMINI_FALLBACK_MODEL:gemini-3.5-flash-lite}
+  rate-limit-enabled: ${RATE_LIMIT_ENABLED:true}
+  pubsub-enabled: ${REDIS_PUBSUB_ENABLED:true}
+  batching-enabled: ${BATCHING_ENABLED:true}
+  surge-enabled: ${SURGE_ENABLED:true}
+  cors-origins: ${CORS_ORIGINS:*}
+
+logging:
+  level:
+    com.tomato.live: INFO
+    org.springframework.web: WARN

@@ -1,0 +1,30 @@
+# Secrets & local notes (NEVER commit!)
+requirments*.txt*
+requirements*.txt*
+*.secret
+.env
+.env.local
+.env.*
+!.env.example
+
+# Maven / Java
+target/
+*.class
+*.jar
+*.war
+*.log
+
+# IntelliJ IDEA / VS Code
+.idea/
+*.iml
+.vscode/
+out/
+
+# Python simulator cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db
