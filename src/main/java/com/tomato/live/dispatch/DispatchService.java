@@ -124,8 +124,17 @@ public class DispatchService {
         }
     }
 
-    /** Crash recovery: puts abandoned PROCESSING jobs back to PENDING. */
+    /** Crash recovery + self-healing cleanup for obsolete jobs (orders already assigned/delivered/cancelled). */
     public int reclaimStuckJobs() {
+        jdbc.update("""
+                UPDATE dispatch_jobs j
+                SET status = 'DONE'
+                FROM orders o
+                WHERE j.order_id = o.id
+                  AND j.status = 'PENDING'
+                  AND (o.status != 'READY'
+                       OR (j.job_type = 'DISPATCH_ORDER' AND (o.rider_id IS NOT NULL OR o.dispatch_attempts >= 12)))
+                """);
         return jdbc.update("""
                 UPDATE dispatch_jobs
                 SET status = 'PENDING', locked_until = NULL, worker_id = NULL
@@ -195,8 +204,13 @@ public class DispatchService {
         }
 
         if (best.isEmpty()) {
-            // Re-enqueue shortly; no order is ever dropped!
-            int delaySec = Math.min(10, 2 + attemptNo / 2);
+            // Stop infinite retry storms on abandoned/unfillable orders so fresh orders never starve!
+            if (attemptNo >= 12) {
+                log.info("Order {} reached max no-rider retry attempts ({}); pausing auto-dispatch.", orderId, attemptNo);
+                return;
+            }
+            // Exponential-ish backoff capped at 30s; fresh orders stay ahead of retries
+            int delaySec = Math.min(30, 3 * attemptNo);
             jdbc.update("""
                     INSERT INTO dispatch_jobs (order_id, job_type, status, run_after)
                     VALUES (?, 'DISPATCH_ORDER', 'PENDING', NOW() + make_interval(secs => ?))

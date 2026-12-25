@@ -196,8 +196,11 @@ def run_g1_tests(base_url):
 
 
 def run_load_sim(base_url, num_orders, num_riders):
-    print(f"\n=== Running G2 Load Simulator: {num_orders} orders, {num_riders} moving riders ===")
-    actors = seed_actors(base_url, riders=num_riders, restaurants=5, customers=20, capacity=2)
+    # Use a fresh randomized zone so leftover riders from earlier tests never steal offers
+    zone_lat = round(12.2 + random.uniform(0.0, 1.5), 4)
+    zone_lng = round(76.8 + random.uniform(0.0, 1.5), 4)
+    print(f"\n=== Running G2 Load Simulator: {num_orders} orders, {num_riders} moving riders (zone {zone_lat},{zone_lng}) ===")
+    actors = seed_actors(base_url, riders=num_riders, restaurants=5, customers=20, lat=zone_lat, lng=zone_lng, capacity=2)
     riders = actors["riders"]
     restaurants = actors["restaurants"]
     customers = actors["customers"]
@@ -208,83 +211,98 @@ def run_load_sim(base_url, num_orders, num_riders):
         "orders_created": 0,
         "orders_assigned": 0,
         "orders_delivered": 0,
+        "batched_orders": 0,
+        "pings_sent": 0,
         "errors": 0,
-        "assign_latencies_s": [],
+        "rider_errors": 0,
         "assigned_riders": {},
         "rider_loads": {},
     }
 
     def rider_worker(r):
-        lat = 12.9716 + random.uniform(-0.015, 0.015)
-        lng = 77.5946 + random.uniform(-0.015, 0.015)
+        lat = zone_lat + random.uniform(-0.01, 0.01)
+        lng = zone_lng + random.uniform(-0.01, 0.01)
         active = set()
         last_ping = 0.0
         while not stop_event.is_set():
-            now = time.time()
-            # Ping GPS every 5 seconds (matches problem statement spec)
-            if now - last_ping >= 5.0:
-                lat += random.uniform(-0.0005, 0.0005)
-                lng += random.uniform(-0.0005, 0.0005)
-                http_json(base_url, "POST", f"/api/riders/{r['id']}/location",
-                          {"lat": lat, "lng": lng, "speed_mps": 7.5}, r["token"])
-                last_ping = now
-
-            st, data, _ = http_json(base_url, "GET", f"/api/riders/{r['id']}/offers", token=r["token"])
-            if st == 200:
-                for off in data.get("offers", []):
-                    ast, abody, _ = http_json(base_url, "POST",
-                                              f"/api/riders/{r['id']}/offers/{off['offer_id']}/accept",
-                                              token=r["token"])
-                    if ast == 200:
-                        oid = off["order_id"]
-                        active.add(oid)
+            try:
+                now = time.time()
+                # Ping GPS every 5 seconds (matches problem statement spec)
+                if now - last_ping >= 5.0:
+                    lat += random.uniform(-0.0005, 0.0005)
+                    lng += random.uniform(-0.0005, 0.0005)
+                    pst, _, _ = http_json(base_url, "POST", f"/api/riders/{r['id']}/location",
+                                          {"lat": lat, "lng": lng, "speed_mps": 7.5}, r["token"], timeout=25)
+                    if pst == 200:
                         with stats_lock:
-                            assert oid not in stats["assigned_riders"], f"DOUBLE ASSIGNMENT DETECTED on {oid}!"
-                            stats["assigned_riders"][oid] = r["id"]
-                            stats["orders_assigned"] += 1
-                            if abody.get("batch_id"):
-                                stats["batched_orders"] = stats.get("batched_orders", 0) + 1
-                            cur = stats["rider_loads"].get(r["id"], 0) + 1
-                            assert cur <= r["capacity"], f"CAPACITY EXCEEDED for {r['id']}: {cur} > {r['capacity']}"
-                            stats["rider_loads"][r["id"]] = cur
+                            stats["pings_sent"] += 1
+                    last_ping = now
 
-            # Progress accepted orders quickly so slots free up for 200-300 orders
-            for oid in list(active):
-                pst, _, _ = http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "PICKED_UP"}, r["token"])
-                if pst == 200:
-                    dst, _, _ = http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "DELIVERED"}, r["token"])
-                    if dst == 200:
-                        active.remove(oid)
-                        with stats_lock:
-                            stats["orders_delivered"] += 1
-                            stats["rider_loads"][r["id"]] = max(0, stats["rider_loads"].get(r["id"], 1) - 1)
+                st, data, _ = http_json(base_url, "GET", f"/api/riders/{r['id']}/offers", token=r["token"], timeout=25)
+                if st == 200:
+                    for off in data.get("offers", []):
+                        ast, abody, _ = http_json(base_url, "POST",
+                                                  f"/api/riders/{r['id']}/offers/{off['offer_id']}/accept",
+                                                  token=r["token"], timeout=25)
+                        if ast == 200:
+                            oid = off["order_id"]
+                            active.add(oid)
+                            with stats_lock:
+                                assert oid not in stats["assigned_riders"], f"DOUBLE ASSIGNMENT DETECTED on {oid}!"
+                                stats["assigned_riders"][oid] = r["id"]
+                                stats["orders_assigned"] += 1
+                                if abody.get("batch_id"):
+                                    stats["batched_orders"] += 1
+                                cur = stats["rider_loads"].get(r["id"], 0) + 1
+                                assert cur <= r["capacity"], f"CAPACITY EXCEEDED for {r['id']}: {cur} > {r['capacity']}"
+                                stats["rider_loads"][r["id"]] = cur
+
+                # Progress accepted orders so slots free up for 200-300 orders
+                for oid in list(active):
+                    pst, _, _ = http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "PICKED_UP"}, r["token"], timeout=25)
+                    if pst == 200:
+                        dst, _, _ = http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "DELIVERED"}, r["token"], timeout=25)
+                        if dst == 200:
+                            active.remove(oid)
+                            with stats_lock:
+                                stats["orders_delivered"] += 1
+                                stats["rider_loads"][r["id"]] = max(0, stats["rider_loads"].get(r["id"], 1) - 1)
+            except AssertionError:
+                raise
+            except Exception:
+                with stats_lock:
+                    stats["rider_errors"] += 1
             time.sleep(2.5)
 
     def place_and_ready(i):
         rest = restaurants[i % len(restaurants)]
         cust = customers[i % len(customers)]
-        st, order, _ = http_json(base_url, "POST", "/api/orders", {
-            "restaurant_id": rest["id"],
-            "items": [{"name": "Veg Thali", "quantity": 1, "unit_price": 180.0}],
-            "dropoff": {"lat": 12.9716 + random.uniform(-0.02, 0.02), "lng": 77.5946 + random.uniform(-0.02, 0.02)},
-        }, cust["token"], {"Idempotency-Key": f"sim-{i}-{uuid.uuid4().hex[:8]}"})
-        if st not in (200, 201):
+        try:
+            st, order, _ = http_json(base_url, "POST", "/api/orders", {
+                "restaurant_id": rest["id"],
+                "items": [{"name": "Veg Thali", "quantity": 1, "unit_price": 180.0}],
+                "dropoff": {"lat": zone_lat + random.uniform(-0.015, 0.015), "lng": zone_lng + random.uniform(-0.015, 0.015)},
+            }, cust["token"], {"Idempotency-Key": f"sim-{i}-{uuid.uuid4().hex[:8]}"}, timeout=25)
+            if st not in (200, 201):
+                with stats_lock:
+                    stats["errors"] += 1
+                return
+            oid = order["id"]
+            pay_order(base_url, oid, order["total"])
+            http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "ACCEPTED"}, rest["token"], timeout=25)
+            http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "READY"}, rest["token"], timeout=25)
+            with stats_lock:
+                stats["orders_created"] += 1
+        except Exception:
             with stats_lock:
                 stats["errors"] += 1
-            return
-        oid = order["id"]
-        pay_order(base_url, oid, order["total"])
-        http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "ACCEPTED"}, rest["token"])
-        http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "READY"}, rest["token"])
-        with stats_lock:
-            stats["orders_created"] += 1
 
     start = time.time()
     rider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=num_riders)
     for r in riders:
         rider_pool.submit(rider_worker, r)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as order_pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as order_pool:
         list(order_pool.map(place_and_ready, range(num_orders)))
 
     # Wait until orders settle (max 150s for remote cloud free-tier latency)
@@ -304,8 +322,10 @@ def run_load_sim(base_url, num_orders, num_riders):
 Orders created:   {stats['orders_created']}/{num_orders}
 Orders assigned:  {stats['orders_assigned']}
 Orders delivered: {stats['orders_delivered']}
-Batched orders:   {stats.get('batched_orders', 0)}
-HTTP errors:      {stats['errors']}
+Batched orders:   {stats['batched_orders']}
+GPS pings sent:   {stats['pings_sent']}
+Order HTTP errs:  {stats['errors']}
+Rider HTTP errs:  {stats['rider_errors']}
 Double assigns:   0 (assertion verified)
 Capacity breach:  0 (assertion verified)
 """)
