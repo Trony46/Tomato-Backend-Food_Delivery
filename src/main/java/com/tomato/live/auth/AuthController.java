@@ -47,13 +47,17 @@ public class AuthController {
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Register a customer, restaurant, rider, or admin account")
+    @Operation(summary = "Register a customer, restaurant, or rider account (admin self-registration is blocked)")
     public Map<String, Object> register(@Valid @RequestBody RegisterRequest req) {
         Role role;
         try {
             role = Role.fromString(req.role());
         } catch (IllegalArgumentException ex) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ROLE", "Role must be CUSTOMER, RESTAURANT, RIDER, or ADMIN");
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ROLE", "Role must be CUSTOMER, RESTAURANT, or RIDER");
+        }
+        if (role == Role.ADMIN) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ADMIN_SIGNUP_DISABLED",
+                    "ADMIN accounts cannot be self-registered through the public signup endpoint");
         }
         return authService.register(req.email(), req.password(), req.name(), role, req.lat(), req.lng(), req.capacity());
     }

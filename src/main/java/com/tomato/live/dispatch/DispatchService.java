@@ -622,17 +622,35 @@ public class DispatchService {
                 nearby = pgList;
             }
 
+            // Single batched DB lookup for all candidate riders (eliminates N+1 queries during dispatch bursts!)
+            List<UUID> candidateIds = nearby.stream()
+                    .map(RiderLocationService.GeoCandidate::riderId)
+                    .filter(id -> !excluded.contains(id))
+                    .toList();
+            if (candidateIds.isEmpty()) continue;
+
+            String placeholders = String.join(",", java.util.Collections.nCopies(candidateIds.size(), "?"));
+            Object[] params = new Object[candidateIds.size() + 1];
+            params[0] = String.valueOf(props.riderOfflineSeconds());
+            for (int i = 0; i < candidateIds.size(); i++) {
+                params[i + 1] = candidateIds.get(i);
+            }
+            var riderRows = jdbc.queryForList(
+                    "SELECT id, capacity, active_load, reserved_load, is_online, recent_rejects, " +
+                            "avg_speed_mps, last_assigned_at, " +
+                            "(last_seen_at >= NOW() - (? || ' seconds')::interval) AS fresh " +
+                            "FROM riders WHERE id IN (" + placeholders + ")",
+                    params);
+            Map<UUID, Map<String, Object>> riderMap = new LinkedHashMap<>();
+            for (var rr : riderRows) {
+                riderMap.put((UUID) rr.get("id"), rr);
+            }
+
             List<ScoredCandidate> scored = new ArrayList<>();
             for (var c : nearby) {
                 if (excluded.contains(c.riderId())) continue;
-                var rows = jdbc.queryForList("""
-                        SELECT capacity, active_load, reserved_load, is_online, recent_rejects,
-                               avg_speed_mps, last_assigned_at,
-                               (last_seen_at >= NOW() - (? || ' seconds')::interval) AS fresh
-                        FROM riders WHERE id = ?
-                        """, String.valueOf(props.riderOfflineSeconds()), c.riderId());
-                if (rows.isEmpty()) continue;
-                var r = rows.get(0);
+                var r = riderMap.get(c.riderId());
+                if (r == null) continue;
                 if (!Boolean.TRUE.equals(r.get("is_online")) || !Boolean.TRUE.equals(r.get("fresh"))) continue;
                 int cap = ((Number) r.get("capacity")).intValue();
                 int active = ((Number) r.get("active_load")).intValue();

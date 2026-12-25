@@ -124,6 +124,54 @@ public class RiderLocationService {
         lastFlushed.put(riderId, new FlushState(lat, lng, nowMs, GeoUtils.clampSpeed(speedMps)));
     }
 
+    public record SeededRider(UUID id, double lat, double lng, double speedMps) {}
+
+    /**
+     * Seeds many riders (e.g. 100 from eval hook) into Redis in ONE single pipelined round trip
+     * instead of N sequential network calls.
+     */
+    public void seedRidersBatchInRedis(List<SeededRider> riders) {
+        if (riders == null || riders.isEmpty()) return;
+        activityTracker.touch();
+        long nowMs = System.currentTimeMillis();
+        long ttlSec = props.riderOfflineSeconds();
+        byte[] geoKeyB = GEO_KEY.getBytes(StandardCharsets.UTF_8);
+        byte[] hbKeyB = HEARTBEAT_KEY.getBytes(StandardCharsets.UTF_8);
+        byte[] oneB = "1".getBytes(StandardCharsets.UTF_8);
+        byte[] tsB = String.valueOf(nowMs).getBytes(StandardCharsets.UTF_8);
+
+        try {
+            redis.executePipelined((RedisCallback<Object>) conn -> {
+                for (SeededRider sr : riders) {
+                    String id = sr.id().toString();
+                    byte[] idB = id.getBytes(StandardCharsets.UTF_8);
+                    byte[] metaKeyB = (META_PREFIX + id).getBytes(StandardCharsets.UTF_8);
+                    byte[] aliveKeyB = (ALIVE_PREFIX + id).getBytes(StandardCharsets.UTF_8);
+                    double spd = GeoUtils.clampSpeed(sr.speedMps());
+
+                    conn.geoCommands().geoAdd(geoKeyB, new Point(sr.lng(), sr.lat()), idB);
+                    conn.zSetCommands().zAdd(hbKeyB, nowMs, idB);
+
+                    Map<byte[], byte[]> fields = new LinkedHashMap<>();
+                    fields.put("lat".getBytes(StandardCharsets.UTF_8), String.valueOf(sr.lat()).getBytes(StandardCharsets.UTF_8));
+                    fields.put("lng".getBytes(StandardCharsets.UTF_8), String.valueOf(sr.lng()).getBytes(StandardCharsets.UTF_8));
+                    fields.put("ts".getBytes(StandardCharsets.UTF_8), tsB);
+                    fields.put("speed".getBytes(StandardCharsets.UTF_8), String.valueOf(spd).getBytes(StandardCharsets.UTF_8));
+                    fields.put("online".getBytes(StandardCharsets.UTF_8), oneB);
+                    conn.hashCommands().hMSet(metaKeyB, fields);
+                    conn.keyCommands().pExpire(metaKeyB, ttlSec * 2000L);
+                    conn.stringCommands().setEx(aliveKeyB, ttlSec, oneB);
+                }
+                return null;
+            });
+            for (SeededRider sr : riders) {
+                lastFlushed.put(sr.id(), new FlushState(sr.lat(), sr.lng(), nowMs, GeoUtils.clampSpeed(sr.speedMps())));
+            }
+        } catch (Exception ex) {
+            log.warn("Redis batch rider seed failed for {} riders: {}", riders.size(), ex.getMessage());
+        }
+    }
+
     public void setManualOnlineStatus(UUID riderId, boolean online) {
         if (online) {
             activityTracker.touch();

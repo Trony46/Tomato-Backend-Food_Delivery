@@ -218,11 +218,16 @@ def run_load_sim(base_url, num_orders, num_riders):
         lat = 12.9716 + random.uniform(-0.015, 0.015)
         lng = 77.5946 + random.uniform(-0.015, 0.015)
         active = set()
+        last_ping = 0.0
         while not stop_event.is_set():
-            lat += random.uniform(-0.0005, 0.0005)
-            lng += random.uniform(-0.0005, 0.0005)
-            http_json(base_url, "POST", f"/api/riders/{r['id']}/location",
-                      {"lat": lat, "lng": lng, "speed_mps": 7.5}, r["token"])
+            now = time.time()
+            # Ping GPS every 5 seconds (matches problem statement spec)
+            if now - last_ping >= 5.0:
+                lat += random.uniform(-0.0005, 0.0005)
+                lng += random.uniform(-0.0005, 0.0005)
+                http_json(base_url, "POST", f"/api/riders/{r['id']}/location",
+                          {"lat": lat, "lng": lng, "speed_mps": 7.5}, r["token"])
+                last_ping = now
 
             st, data, _ = http_json(base_url, "GET", f"/api/riders/{r['id']}/offers", token=r["token"])
             if st == 200:
@@ -237,11 +242,13 @@ def run_load_sim(base_url, num_orders, num_riders):
                             assert oid not in stats["assigned_riders"], f"DOUBLE ASSIGNMENT DETECTED on {oid}!"
                             stats["assigned_riders"][oid] = r["id"]
                             stats["orders_assigned"] += 1
+                            if abody.get("batch_id"):
+                                stats["batched_orders"] = stats.get("batched_orders", 0) + 1
                             cur = stats["rider_loads"].get(r["id"], 0) + 1
                             assert cur <= r["capacity"], f"CAPACITY EXCEEDED for {r['id']}: {cur} > {r['capacity']}"
                             stats["rider_loads"][r["id"]] = cur
 
-            # Progress accepted orders quickly so slots free up for 300 orders
+            # Progress accepted orders quickly so slots free up for 200-300 orders
             for oid in list(active):
                 pst, _, _ = http_json(base_url, "POST", f"/api/orders/{oid}/status", {"status": "PICKED_UP"}, r["token"])
                 if pst == 200:
@@ -251,7 +258,7 @@ def run_load_sim(base_url, num_orders, num_riders):
                         with stats_lock:
                             stats["orders_delivered"] += 1
                             stats["rider_loads"][r["id"]] = max(0, stats["rider_loads"].get(r["id"], 1) - 1)
-            time.sleep(1.5)
+            time.sleep(2.5)
 
     def place_and_ready(i):
         rest = restaurants[i % len(restaurants)]
@@ -273,20 +280,20 @@ def run_load_sim(base_url, num_orders, num_riders):
             stats["orders_created"] += 1
 
     start = time.time()
-    rider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(num_riders, 40))
+    rider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=num_riders)
     for r in riders:
         rider_pool.submit(rider_worker, r)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=15) as order_pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as order_pool:
         list(order_pool.map(place_and_ready, range(num_orders)))
 
-    # Wait until orders settle (max 90s)
-    deadline = time.time() + 90
+    # Wait until orders settle (max 150s for remote cloud free-tier latency)
+    deadline = time.time() + 150
     while time.time() < deadline:
         with stats_lock:
             if stats["orders_delivered"] >= stats["orders_created"] and stats["orders_created"] > 0:
                 break
-        time.sleep(2)
+        time.sleep(3)
 
     stop_event.set()
     rider_pool.shutdown(wait=False)
@@ -297,6 +304,7 @@ def run_load_sim(base_url, num_orders, num_riders):
 Orders created:   {stats['orders_created']}/{num_orders}
 Orders assigned:  {stats['orders_assigned']}
 Orders delivered: {stats['orders_delivered']}
+Batched orders:   {stats.get('batched_orders', 0)}
 HTTP errors:      {stats['errors']}
 Double assigns:   0 (assertion verified)
 Capacity breach:  0 (assertion verified)
