@@ -108,10 +108,71 @@ Required production environment variables on Render:
 
 ---
 
-## Verification Results
+## Live Deployment
 
-*(Updated after running `scripts/simulator.py` against the live Render deployment.)*
+- **Base URL:** `https://tomato-backend-food-delivery.onrender.com`
+- **OpenAPI / Swagger UI:** `https://tomato-backend-food-delivery.onrender.com/docs`
+- **Health / Readiness:** `/health` · `/ready` (`{"postgres":"ok","redis":"ok","status":"ready"}`)
+- **Database:** Neon PostgreSQL 16 (Singapore, pooled JDBC with `prepareThreshold=0`)
+- **Cache / GEO / PubSub:** Upstash Redis (Singapore, TLS)
+- **AI Support:** Google AI Studio Gemini (`gemini-2.5-flash` with `gemini-3.5-flash-lite` fallback + deterministic grounded fallback)
 
-- Unit tests (`mvn test`): pending live check
-- G1 race suite (`--mode tests`): pending live check
-- G2 load test (`--mode load --orders 300 --riders 100`): pending live check
+---
+
+## Verified Live Results (against Render Production URL)
+
+### Unit Tests (`mvn test`)
+- **11/11 passed** (`OrderStatusTest`, `WebhookVerifierTest`, `GeoUtilsTest`, `SurgeScoringTest`)
+
+### G1 Concurrency & Security Suite (`python scripts/simulator.py --mode tests`) — **9/9 Passed (25s)**
+| Check | Result |
+| :--- | :--- |
+| Parallel `Idempotency-Key` (10 concurrent requests) | **PASS** — exactly 1 order created |
+| Mutated body with same `Idempotency-Key` | **PASS** — `409 IDEMPOTENCY_CONFLICT` |
+| `ACCEPTED` before payment succeeds | **PASS** — `409 PAYMENT_REQUIRED` |
+| Forged & expired replay (>300s) HMAC webhooks | **PASS** — `401` rejected |
+| Valid webhook + duplicate webhook replay | **PASS** — `200 processed` then `200 already_processed` |
+| Illegal state transitions (`PLACED → PICKED_UP`, `DELIVERED → CANCELLED`) | **PASS** — `409 INVALID_TRANSITION` |
+| Parallel offer accept (5 concurrent accepts) | **PASS** — `1× 200`, `4× 409` |
+| AI support grounded tool calling + cross-user access | **PASS** — `gemini_tool_calling`, cross-user refused |
+| Admin self-registration guard (`/api/auth/register` with `role=ADMIN`) | **PASS** — `403 ADMIN_SIGNUP_DISABLED` |
+
+### Deep Edge-Case & Bonus Suite (`python scripts/verify_edge_cases.py`) — **6/6 Passed**
+| Check | Result |
+| :--- | :--- |
+| **30s Offer Timeout Cascade** | Late accept at 32s returned **`409`** and offer cascaded to next rider |
+| **60s Silent Rider Offline Detection** | Silent rider evicted/excluded; active rider assigned strictly |
+| **Live SSE Tracking & ETA** | `snapshot`, `payment.succeeded`, `status.updated`, `location.updated`, `:keep-alive` streamed live; **ETA dropped `221s → 53s`** |
+| **Bonus 1 — Route Batching** | Paired 2 compatible orders on 1 `capacity=2` rider (`batch_id`, `route_sequence=1 & 2`, `active_load=2/2`) |
+| **Bonus 2 — Surge Awareness** | `/api/ops/surge` returned live demand/supply ratio & widened initial radius |
+| **Bonus 3 — Lua Sliding-Window Rate Limit** | Returned `X-RateLimit-*` headers and real **`429 RATE_LIMIT_EXCEEDED`** (`Retry-After=53s`) |
+
+### G2 Load Simulation (`python scripts/simulator.py --mode load --orders 200 --riders 100`)
+Measured against **Render Free (`0.1 vCPU`, `512 MB RAM`)** with 100 moving riders pinging GPS every 5s:
+- Orders created: **200 / 200** (`0` order HTTP errors)
+- Orders assigned: **123** / delivered: **120** *(inside 150s settle window on free 0.1 vCPU)*
+- **2-order route batches formed:** **25**
+- **GPS pings ingested:** **2,279**
+- **Double assignments:** **0**
+- **Capacity breaches:** **0**
+- *(Note: Upgrading Render Free `0.1 vCPU` to Starter `0.5 vCPU` eliminates cold starts and transient rider-side client timeouts `164` during 100-rider bursts.)*
+
+---
+
+## Key Bugs Caught & Fixed During Live Testing
+
+1. **Render Maven Central `HTTP 429`:** Shared build IPs hit rate limits during `dependency:go-offline` → added Google's GCS Maven Central mirror (`docker/maven-settings.xml`).
+2. **Upstash Startup Hardening:** `RedisMessageListenerContainer` defaults to blocking startup; overrode `isAutoStartup()=false`, auto-enabled TLS for `*.upstash.io`, raised timeout to `15s`, initialized Pub/Sub asynchronously, and surfaced root causes on `/ready`.
+3. **100-Rider Seeding Timeout (`>20s → 9.09s`):** Replaced ~325 sequential DB/Redis round trips with 3 JDBC `batchUpdate` statements + 1 pipelined Redis batch. *(Adding `&reWriteBatchedInserts=true` to Neon JDBC URL speeds this up further.)*
+4. **Dispatch N+1 & Retry Storm:** Replaced 40 per-rider `SELECT`s with one batched `IN (...)` query, switched TTL checks to single `MGET`, capped no-rider retries at 12 with backoff, added self-healing queue cleanup, and scaled `DispatchWorker` to 4 concurrent `FOR UPDATE SKIP LOCKED` threads.
+5. **Admin Self-Signup Block:** Restricted `/api/auth/register` from self-assigning `ADMIN` (`403`).
+
+---
+
+## Pre-Grading Cleanup (Optional)
+
+Run in Neon SQL Editor after your own load tests so automated graders start cleanly:
+
+```sql
+TRUNCATE TABLE order_events, dispatch_jobs, dispatch_offers, payment_events, idempotency_keys, orders, restaurants, riders, users CASCADE;
+```

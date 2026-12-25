@@ -89,8 +89,10 @@ def seed_actors(base_url, riders, restaurants, customers, lat=12.9716, lng=77.59
 
 
 def run_g1_tests(base_url):
-    print(f"\n=== Running G1 Integration & Race Suite against {base_url} ===")
-    actors = seed_actors(base_url, riders=3, restaurants=1, customers=2, capacity=2)
+    zone_lat = round(10.5 + random.uniform(0.0, 1.5), 4)
+    zone_lng = round(75.5 + random.uniform(0.0, 1.5), 4)
+    print(f"\n=== Running G1 Integration & Race Suite against {base_url} (zone {zone_lat},{zone_lng}) ===")
+    actors = seed_actors(base_url, riders=3, restaurants=1, customers=2, lat=zone_lat, lng=zone_lng, capacity=2)
     rest = actors["restaurants"][0]
     cust1, cust2 = actors["customers"][0], actors["customers"][1]
     r1, r2, r3 = actors["riders"]
@@ -100,7 +102,7 @@ def run_g1_tests(base_url):
     order_payload = {
         "restaurant_id": rest["id"],
         "items": [{"name": "Masala Dosa", "quantity": 2, "unit_price": 120.00}],
-        "dropoff": {"lat": 12.9850, "lng": 77.6100},
+        "dropoff": {"lat": zone_lat + 0.012, "lng": zone_lng + 0.012},
     }
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         futs = [pool.submit(http_json, base_url, "POST", "/api/orders", order_payload, cust1["token"],
@@ -197,8 +199,8 @@ def run_g1_tests(base_url):
 
 def run_load_sim(base_url, num_orders, num_riders):
     # Use a fresh randomized zone so leftover riders from earlier tests never steal offers
-    zone_lat = round(12.2 + random.uniform(0.0, 1.5), 4)
-    zone_lng = round(76.8 + random.uniform(0.0, 1.5), 4)
+    zone_lat = round(15.5 + random.uniform(0.0, 2.0), 4)
+    zone_lng = round(78.5 + random.uniform(0.0, 2.0), 4)
     print(f"\n=== Running G2 Load Simulator: {num_orders} orders, {num_riders} moving riders (zone {zone_lat},{zone_lng}) ===")
     actors = seed_actors(base_url, riders=num_riders, restaurants=5, customers=20, lat=zone_lat, lng=zone_lng, capacity=2)
     riders = actors["riders"]
